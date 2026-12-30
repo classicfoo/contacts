@@ -6,8 +6,8 @@ android {
         applicationId = "com.classicfoo.contacts"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.1.4"
+        versionCode = 7
+        versionName = "0.1.5"
     }
     signingConfigs {
         getByName("debug") {

@@ -42,6 +42,7 @@ final class ContactsBackup {
     }
     static void saveToken(Context c,String t)throws Exception{
         Cipher x=Cipher.getInstance("AES/GCM/NoPadding");x.init(Cipher.ENCRYPT_MODE,tokenKey());
+        ContactChanges.disable(c);
         prefs(c).edit().putString("secret",b64(x.doFinal(t.getBytes(java.nio.charset.StandardCharsets.UTF_8)))).putString("iv",b64(x.getIV())).putBoolean("enabled",true).commit();
     }
     static String token(Context c)throws Exception{
@@ -95,7 +96,7 @@ final class ContactsBackup {
     }
     static void schedule(Context c){
         JobScheduler j=c.getSystemService(JobScheduler.class);if(j.getPendingJob(JOB)==null)j.schedule(new JobInfo.Builder(JOB,new ComponentName(c,ContactsBackupJob.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).setPeriodic(6*60*60*1000L).build());
-        watchChanges(c);
+        watchChanges(c);ContactChanges.schedule(c);
     }
     static void watchChanges(Context c){if(!enabled(c))return;JobScheduler j=c.getSystemService(JobScheduler.class);if(j.getPendingJob(CHANGE_JOB)==null)j.schedule(new JobInfo.Builder(CHANGE_JOB,new ComponentName(c,ContactsBackupJob.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).addTriggerContentUri(new JobInfo.TriggerContentUri(Contacts.CONTENT_URI,JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS)).addTriggerContentUri(new JobInfo.TriggerContentUri(Data.CONTENT_URI,JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS)).setTriggerContentUpdateDelay(5000).setTriggerContentMaxDelay(30000).build());}
     static boolean sync(Context c){
@@ -112,7 +113,7 @@ final class ContactsBackup {
         if(enabled(a)){
             b.setMessage(status+(last>0?"\nLast received: "+java.text.DateFormat.getDateTimeInstance().format(new Date(last)):"")+"\n\nNames, phone numbers and email addresses only. Your phone encrypts the backup before upload. Android and Google Contacts sync are unchanged.");
             b.setPositiveButton("Back up now",(d,w)->{IO.execute(()->{sync(a.getApplicationContext());a.runOnUiThread(()->show(a));});});
-            b.setNeutralButton("Pause",(d,w)->{prefs(a).edit().putBoolean("enabled",false).apply();a.getSystemService(JobScheduler.class).cancel(JOB);a.getSystemService(JobScheduler.class).cancel(CHANGE_JOB);});
+            b.setNeutralButton("Pause",(d,w)->{prefs(a).edit().putBoolean("enabled",false).apply();ContactChanges.disable(a);a.getSystemService(JobScheduler.class).cancel(JOB);a.getSystemService(JobScheduler.class).cancel(CHANGE_JOB);});
         }else{
             b.setMessage("Optional: copy names (including structured names), phone numbers and email addresses to your private VPS. Encrypted on this phone; only local server administration can decrypt. This does not modify contacts or Google sync. No photos, notes or addresses are included. Requires a one-time pairing code. Pausing stops future backups; the previous backup remains on your VPS.");
             if(prefs(a).contains("secret"))b.setNeutralButton("Resume",(d,w)->{prefs(a).edit().putBoolean("enabled",true).apply();schedule(a);IO.execute(()->sync(a.getApplicationContext()));});
