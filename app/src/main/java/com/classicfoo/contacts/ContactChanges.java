@@ -1,0 +1,150 @@
+package com.classicfoo.contacts;
+
+import android.accounts.Account;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.provider.ContactsContract.Data;
+import android.provider.ContactsContract.CommonDataKinds.*;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.security.spec.MGF1ParameterSpec;
+import java.util.*;
+import javax.crypto.Cipher;
+import javax.crypto.spec.*;
+import org.json.JSONObject;
+
+/** Owner-reviewed proposals only. Network results never modify the address book automatically. */
+final class ContactChanges {
+    static final String ALIAS="contacts_review_key_v1";
+    static KeyStore keys()throws Exception{
+        KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+        if(!ks.containsAlias(ALIAS)){
+            KeyPairGenerator g=KeyPairGenerator.getInstance("RSA","AndroidKeyStore");
+            g.initialize(new KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(2048).setDigests(KeyProperties.DIGEST_SHA256,KeyProperties.DIGEST_SHA1)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP).build());
+            g.generateKeyPair();ks.load(null);
+        }
+        return ks;
+    }
+    static JSONObject open(KeyStore keyStore,JSONObject request)throws Exception{
+        JSONObject e=request.getJSONObject("envelope");
+        Cipher rsa=Cipher.getInstance("RSA/ECB/OAEPPadding");
+        rsa.init(Cipher.DECRYPT_MODE,keyStore.getKey(ALIAS,null),new OAEPParameterSpec("SHA-256","MGF1",MGF1ParameterSpec.SHA1,PSource.PSpecified.DEFAULT));
+        byte[] aes=rsa.doFinal(ContactsBackup.un64(e.getString("key")));
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE,new SecretKeySpec(aes,"AES"),new GCMParameterSpec(128,ContactsBackup.un64(e.getString("iv"))));
+        cipher.updateAAD("contacts-change-v1".getBytes(StandardCharsets.UTF_8));
+        JSONObject p=new JSONObject(new String(cipher.doFinal(ContactsBackup.un64(e.getString("ciphertext"))),StandardCharsets.UTF_8));
+        if(!request.getString("id").equals(p.getString("id"))||request.getLong("expires")!=p.getLong("expires")||p.getLong("expires")<System.currentTimeMillis()/1000)throw new IllegalStateException("Expired or invalid proposal");
+        return p;
+    }
+    static void review(MainActivity a){
+        if(!ContactsBackup.enabled(a)){a.message("Enable private contacts backup first.");return;}
+        if(!ContactsBackup.prefs(a).getBoolean("change_review",false)){
+            new AlertDialog.Builder(a).setTitle("Review VPS contact changes")
+                .setMessage("Register this phone to receive encrypted contact change proposals from your private VPS. Nothing will be edited unless you review the exact change and tap Save to Google. This does not give the server Google credentials.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Enable review",(d,w)->fetch(a)).show();
+        }else fetch(a);
+    }
+    static void fetch(MainActivity a){
+        if(a.busy)return;a.busy=true;
+        ContactsBackup.IO.execute(()->{
+            JSONObject proposal=null;boolean ok=false;
+            try{
+                if(!ContactsBackup.enabled(a))throw new SecurityException();
+                KeyStore ks=keys();String token=ContactsBackup.token(a);
+                ContactsBackup.post("change-register",new JSONObject().put("public",ContactsBackup.b64(ks.getCertificate(ALIAS).getPublicKey().getEncoded())),token);
+                ContactsBackup.prefs(a).edit().putBoolean("change_review",true).apply();
+                JSONObject result=ContactsBackup.post("change-next",new JSONObject(),token);
+                if(!result.isNull("request"))proposal=open(ks,result.getJSONObject("request"));
+                ok=true;
+            }catch(Exception ignored){}
+            final boolean ready=ok; final JSONObject p=proposal;
+            a.main.post(()->{a.busy=false;if(a.dead)return;
+                if(!ready){a.message("Could not review VPS changes. Check connection or pairing.");return;}
+                if(p==null){a.message("Ready to review changes. No pending proposals.");return;}
+                show(a,p);
+            });
+        });
+    }
+    static void show(MainActivity a,JSONObject p){
+        String action=p.optString("action"), name=p.optString("name");
+        if(name.trim().isEmpty()||!(action.equals("create")||action.equals("add")||action.equals("replace"))){a.message("Unsupported change.");return;}
+        String body=action.equals("create")?"Create a new contact:\n"+name+"\n"+p.optString("email")+"\n"+p.optString("phone"):
+            name+"\nMatch: "+p.optString("match")+"\n"+(action.equals("replace")?"Replace "+p.optString("old")+" with: ":"Add "+p.optString("field")+": ")+p.optString("value");
+        new AlertDialog.Builder(a).setTitle("Review proposed contact change").setMessage(body+"\n\nOnly your chosen Google account will be edited.").setNegativeButton("Later",null)
+            .setNeutralButton("Decline",(d,w)->finish(a,p,false))
+            .setPositiveButton("Save to Google",(d,w)->a.requireWrite(()->{
+                if(action.equals("create"))chooseAccount(a,p);else apply(a,p,null);
+            })).show();
+    }
+    static void chooseAccount(MainActivity a,JSONObject p){
+        List<Account> google=new ArrayList<>(a.book.google);
+        if(google.isEmpty()){a.message("No Google contact account is available. Add or enable it in Android Settings and try again.");return;}
+        if(google.size()==1){Account account=google.get(0);new AlertDialog.Builder(a).setTitle("Save to "+account.name+"?").setMessage(p.optString("name")).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->apply(a,p,account)).show();}
+        else{String[] labels=new String[google.size()];for(int i=0;i<labels.length;i++)labels[i]=google.get(i).name;new AlertDialog.Builder(a).setTitle("Choose Google account").setItems(labels,(d,i)->apply(a,p,google.get(i))).show();}
+    }
+    static boolean same(String a,String b){
+        if(a==null||b==null)return false;
+        if(a.contains("@")||b.contains("@"))return a.trim().equalsIgnoreCase(b.trim());
+        String x=ContactCard.phoneKey(a),y=ContactCard.phoneKey(b);
+        return !x.isEmpty()&&x.equals(y);
+    }
+    static void apply(MainActivity a,JSONObject p,Account account){
+        if(a.busy)return;a.busy=true;
+        ContactsBackup.IO.execute(()->{
+            String error=null;
+            try{
+                if(!ContactsBackup.enabled(a)||p.getLong("expires")<System.currentTimeMillis()/1000)throw new SecurityException();
+                ContactStore.Book book=ContactStore.read(a);
+                String name=p.getString("name"), action=p.getString("action");
+                List<ContactStore.Person> matches=new ArrayList<>();
+                for(ContactStore.Person person:book.people)if(ContactCard.normalizedName(person.name).equals(ContactCard.normalizedName(name)))matches.add(person);
+                if(action.equals("create")){
+                    if(account==null||!"com.google".equals(account.type)||!book.google.contains(account))throw new IllegalStateException("Google account unavailable");
+                    if(!matches.isEmpty())throw new IllegalStateException("A contact with that name already exists; no duplicate was created.");
+                    ContactCard card=new ContactCard();card.full=name;
+                    String email=p.optString("email"),phone=p.optString("phone");
+                    if(!email.isEmpty())card.emails.add(new ContactCard.Value(email,"Other",false));
+                    if(!phone.isEmpty())card.phones.add(new ContactCard.Value(phone,"Mobile",false));
+                    if(card.emails.isEmpty()&&card.phones.isEmpty())throw new IllegalArgumentException();
+                    ContactStore.insert(a,card,account);
+                }else{
+                    String match=p.getString("match"),field=p.getString("field"),value=p.getString("value");
+                    if(matches.isEmpty()||match.isEmpty()||value.isEmpty()||!(field.equals("email")||field.equals("phone")))throw new IllegalArgumentException();
+                    ContactEditStore.Source selected=null; List<ContactEditStore.Entry> selectedRows=null;
+                    for(ContactStore.Person person:matches)for(ContactEditStore.Source s:ContactEditStore.sources(a,person))if("com.google".equals(s.type)){
+                        List<ContactEditStore.Entry> rows=ContactEditStore.load(a,s);boolean found=false;
+                        for(ContactEditStore.Entry e:rows)if((e.mime.equals(Phone.CONTENT_ITEM_TYPE)||e.mime.equals(Email.CONTENT_ITEM_TYPE))&&same(e.get(Data.DATA1),match))found=true;
+                        if(found){if(selected!=null)throw new IllegalStateException("Multiple matching Google records; no edit applied.");selected=s;selectedRows=rows;}
+                    }
+                    if(selected==null)throw new IllegalStateException("Matching Google contact not found; no edit applied.");
+                    String mime=field.equals("email")?Email.CONTENT_ITEM_TYPE:Phone.CONTENT_ITEM_TYPE;
+                    ContactEditStore.Entry old=null;
+                    for(ContactEditStore.Entry e:selectedRows)if(mime.equals(e.mime)){
+                        if(same(e.get(Data.DATA1),value))throw new IllegalStateException("That value is already present; no duplicate was created.");
+                        if(action.equals("replace")&&same(e.get(Data.DATA1),p.getString("old"))){if(old!=null)throw new IllegalStateException("Multiple matching fields.");old=e;}
+                    }
+                    if(action.equals("replace")){if(old==null)throw new IllegalStateException("Original value changed; no edit applied.");old.set(Data.DATA1,value);}
+                    else{ContactEditStore.Entry e=new ContactEditStore.Entry(0,0,mime);e.set(Data.DATA1,value);e.set(Data.DATA2,String.valueOf(field.equals("email")?Email.TYPE_OTHER:Phone.TYPE_MOBILE));selectedRows.add(e);}
+                    ContactEditStore.save(a,selected,selectedRows);
+                }
+            }catch(Exception e){error=e instanceof IllegalStateException?e.getMessage():"Could not apply the change; no successful save was confirmed.";}
+            final String failure=error;
+            if(error==null){
+                boolean acknowledged=false;try{ack(a,p);acknowledged=true;}catch(Exception ignored){}
+                ContactsBackup.sync(a.getApplicationContext());final boolean receipt=acknowledged;
+                a.main.post(()->{a.busy=false;if(a.dead)return;a.refresh();a.message("Saved to Android's Google contact account. Google syncing happens through Android."+(receipt?"":"\nThe VPS receipt has not been confirmed."));});
+            }else a.main.post(()->{a.busy=false;if(!a.dead)a.message(failure);});
+        });
+    }
+    static void ack(Context c,JSONObject p)throws Exception{
+        ContactsBackup.post("change-ack",new JSONObject().put("id",p.getString("id")),ContactsBackup.token(c));
+    }
+    static void finish(MainActivity a,JSONObject p,boolean applied){
+        ContactsBackup.IO.execute(()->{boolean ok=false;try{ack(a,p);ok=true;}catch(Exception ignored){}final boolean success=ok;a.main.post(()->{if(!a.dead)a.message(success?"Proposal declined. No contact was changed.":"Couldn't confirm the decline; try again.");});});
+    }
+}
