@@ -13,7 +13,7 @@ final class ContactCard {
     final List<Value> phones=new ArrayList<>(),emails=new ArrayList<>(),websites=new ArrayList<>();
     final List<Postal> addresses=new ArrayList<>(); final Set<String> extras=new TreeSet<>();
     byte[] photo;
-    String name(){if(!full.trim().isEmpty())return full.trim();String n=String.join(" ",List.of(prefix,given,middle,family,suffix)).trim().replaceAll(" +"," ");if(!n.isEmpty())return n;if(!company.isEmpty())return company;if(!phones.isEmpty())return phones.get(0).value;if(!emails.isEmpty())return emails.get(0).value;return "";}
+    String name(){if(!full.trim().isEmpty())return full.trim();String n=String.join(" ",Arrays.asList(prefix,given,middle,family,suffix)).trim().replaceAll(" +"," ");if(!n.isEmpty())return n;if(!company.isEmpty())return company;if(!phones.isEmpty())return phones.get(0).value;if(!emails.isEmpty())return emails.get(0).value;return "";}
     boolean usable(){return !name().isEmpty();}
     static String normalizedName(String s){return Normalizer.normalize(s==null?"":s,Normalizer.Form.NFKC).trim().replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);}
     static String phoneKey(String s){String digits=s==null?"":s.replaceAll("[^0-9]","");if(digits.startsWith("0061"))digits="0"+digits.substring(4);else if(digits.startsWith("61")&&digits.length()==11)digits="0"+digits.substring(2);return digits.length()<5?"":digits;}

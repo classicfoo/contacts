@@ -62,13 +62,13 @@ final class ContactStore {
             while(c.moveToNext()){String mime=str(c,0),v=str(c,1),label="";
                 if(mime.equals(Phone.CONTENT_ITEM_TYPE))label=Phone.getTypeLabel(ctx.getResources(),c.getInt(2),str(c,3)).toString();
                 else if(mime.equals(Email.CONTENT_ITEM_TYPE))label=Email.getTypeLabel(ctx.getResources(),c.getInt(2),str(c,3)).toString();
-                else if(mime.equals(StructuredPostal.CONTENT_ITEM_TYPE)){label=StructuredPostal.getTypeLabel(ctx.getResources(),c.getInt(2),str(c,3)).toString();if(v.isEmpty())v=String.join(", ",List.of(str(c,4),str(c,7),str(c,8),str(c,9))).replaceAll("^(, )+|(, )+$","");}
+                else if(mime.equals(StructuredPostal.CONTENT_ITEM_TYPE)){label=StructuredPostal.getTypeLabel(ctx.getResources(),c.getInt(2),str(c,3)).toString();if(v.isEmpty())v=String.join(", ",Arrays.asList(str(c,4),str(c,7),str(c,8),str(c,9))).replaceAll("^(, )+|(, )+$","");}
                 else if(mime.equals(Organization.CONTENT_ITEM_TYPE)){label="Organisation";v=(v+"\n"+str(c,4)+" "+str(c,5)).trim();}
                 else if(mime.equals(Website.CONTENT_ITEM_TYPE))label="Website";
                 else if(mime.equals(Note.CONTENT_ITEM_TYPE))label="Notes";
                 else if(mime.equals(Nickname.CONTENT_ITEM_TYPE))label="Nickname";
                 else if(mime.equals(Event.CONTENT_ITEM_TYPE))label=Event.getTypeLabel(ctx.getResources(),c.getInt(2),str(c,3)).toString();
-                else if(mime.equals(StructuredName.CONTENT_ITEM_TYPE)){label="Name";v=String.join(" ",List.of(str(c,4),str(c,2),str(c,5),str(c,3),str(c,6))).trim().replaceAll(" +"," ");if(v.isEmpty()||v.equals(p.name))continue;}
+                else if(mime.equals(StructuredName.CONTENT_ITEM_TYPE)){label="Name";v=String.join(" ",Arrays.asList(str(c,4),str(c,2),str(c,5),str(c,3),str(c,6))).trim().replaceAll(" +"," ");if(v.isEmpty()||v.equals(p.name))continue;}
                 else continue;
                 if(!v.isEmpty()&&seen.add(mime+"|"+label+"|"+v))d.fields.add(new Field(label,v,mime));
             }
@@ -77,7 +77,7 @@ final class ContactStore {
     }
     static void favorite(Context ctx,Person p,boolean starred)throws Exception{ContentValues v=new ContentValues();v.put(Contacts.STARRED,starred?1:0);if(ctx.getContentResolver().update(p.uri(),v,null,null)<1)throw new IllegalStateException("Contact no longer exists");}
     private static ContentValues values(String mime){ContentValues v=new ContentValues();v.put(Data.MIMETYPE,mime);return v;}
-    private static void put(ContentValues v,String k,String x){if(x!=null&&!x.isBlank())v.put(k,x);}
+    private static void put(ContentValues v,String k,String x){if(x!=null&&!x.trim().isEmpty())v.put(k,x);}
     private static void add(ArrayList<ContentProviderOperation> ops,ContentValues v){ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI).withValueBackReference(Data.RAW_CONTACT_ID,0).withValues(v).build());}
     private static int phoneType(String l){String s=l.toLowerCase(Locale.ROOT);if(s.contains("fax")&&s.contains("work"))return Phone.TYPE_FAX_WORK;if(s.contains("fax")&&s.contains("home"))return Phone.TYPE_FAX_HOME;if(s.contains("fax"))return Phone.TYPE_OTHER_FAX;if(s.contains("cell")||s.contains("mobile"))return Phone.TYPE_MOBILE;if(s.contains("home"))return Phone.TYPE_HOME;if(s.contains("work"))return Phone.TYPE_WORK;if(s.contains("pager"))return Phone.TYPE_PAGER;return s.isEmpty()?Phone.TYPE_OTHER:Phone.TYPE_CUSTOM;}
     private static int mailType(String l){String s=l.toLowerCase(Locale.ROOT);return s.contains("home")?Email.TYPE_HOME:s.contains("work")?Email.TYPE_WORK:s.contains("mobile")?Email.TYPE_MOBILE:s.isEmpty()?Email.TYPE_OTHER:Email.TYPE_CUSTOM;}
@@ -88,15 +88,15 @@ final class ContactStore {
         if(account==null){raw.putNull(RawContacts.ACCOUNT_NAME);raw.putNull(RawContacts.ACCOUNT_TYPE);}else{raw.put(RawContacts.ACCOUNT_NAME,account.name);raw.put(RawContacts.ACCOUNT_TYPE,account.type);}
         ops.add(ContentProviderOperation.newInsert(RawContacts.CONTENT_URI).withValues(raw).build());
         ContentValues n=values(StructuredName.CONTENT_ITEM_TYPE);
-        put(n,StructuredName.DISPLAY_NAME,card.full.isBlank()?card.name():card.full);put(n,StructuredName.GIVEN_NAME,card.given);put(n,StructuredName.MIDDLE_NAME,card.middle);put(n,StructuredName.FAMILY_NAME,card.family);put(n,StructuredName.PREFIX,card.prefix);put(n,StructuredName.SUFFIX,card.suffix);add(ops,n);
+        put(n,StructuredName.DISPLAY_NAME,card.full.trim().isEmpty()?card.name():card.full);put(n,StructuredName.GIVEN_NAME,card.given);put(n,StructuredName.MIDDLE_NAME,card.middle);put(n,StructuredName.FAMILY_NAME,card.family);put(n,StructuredName.PREFIX,card.prefix);put(n,StructuredName.SUFFIX,card.suffix);add(ops,n);
         for(ContactCard.Value x:card.phones){ContentValues v=values(Phone.CONTENT_ITEM_TYPE);put(v,Phone.NUMBER,x.value);int type=phoneType(x.label);v.put(Phone.TYPE,type);if(type==Phone.TYPE_CUSTOM)put(v,Phone.LABEL,x.label);if(x.preferred)v.put(Data.IS_PRIMARY,1);add(ops,v);}
         for(ContactCard.Value x:card.emails){ContentValues v=values(Email.CONTENT_ITEM_TYPE);put(v,Email.ADDRESS,x.value);int type=mailType(x.label);v.put(Email.TYPE,type);if(type==Email.TYPE_CUSTOM)put(v,Email.LABEL,x.label);if(x.preferred)v.put(Data.IS_PRIMARY,1);add(ops,v);}
         for(ContactCard.Postal p:card.addresses){ContentValues v=values(StructuredPostal.CONTENT_ITEM_TYPE);int t=postalType(p.label);v.put(StructuredPostal.TYPE,t);if(t==StructuredPostal.TYPE_CUSTOM)put(v,StructuredPostal.LABEL,p.label);put(v,StructuredPostal.FORMATTED_ADDRESS,p.formatted);put(v,StructuredPostal.STREET,p.street);put(v,StructuredPostal.POBOX,p.poBox);put(v,StructuredPostal.NEIGHBORHOOD,p.neighborhood);put(v,StructuredPostal.CITY,p.city);put(v,StructuredPostal.REGION,p.region);put(v,StructuredPostal.POSTCODE,p.postcode);put(v,StructuredPostal.COUNTRY,p.country);add(ops,v);}
-        if(!card.company.isBlank()||!card.department.isBlank()||!card.title.isBlank()){ContentValues v=values(Organization.CONTENT_ITEM_TYPE);put(v,Organization.COMPANY,card.company);put(v,Organization.DEPARTMENT,card.department);put(v,Organization.TITLE,card.title);add(ops,v);}
-        if(!card.nickname.isBlank()){ContentValues v=values(Nickname.CONTENT_ITEM_TYPE);put(v,Nickname.NAME,card.nickname);add(ops,v);}
-        if(!card.note.isBlank()){ContentValues v=values(Note.CONTENT_ITEM_TYPE);put(v,Note.NOTE,card.note);add(ops,v);}
+        if(!card.company.trim().isEmpty()||!card.department.trim().isEmpty()||!card.title.trim().isEmpty()){ContentValues v=values(Organization.CONTENT_ITEM_TYPE);put(v,Organization.COMPANY,card.company);put(v,Organization.DEPARTMENT,card.department);put(v,Organization.TITLE,card.title);add(ops,v);}
+        if(!card.nickname.trim().isEmpty()){ContentValues v=values(Nickname.CONTENT_ITEM_TYPE);put(v,Nickname.NAME,card.nickname);add(ops,v);}
+        if(!card.note.trim().isEmpty()){ContentValues v=values(Note.CONTENT_ITEM_TYPE);put(v,Note.NOTE,card.note);add(ops,v);}
         for(ContactCard.Value w:card.websites){ContentValues v=values(Website.CONTENT_ITEM_TYPE);put(v,Website.URL,w.value);add(ops,v);}
-        for(String[] e:new String[][]{{card.birthday,String.valueOf(Event.TYPE_BIRTHDAY)},{card.anniversary,String.valueOf(Event.TYPE_ANNIVERSARY)}})if(!e[0].isBlank()){ContentValues v=values(Event.CONTENT_ITEM_TYPE);put(v,Event.START_DATE,e[0]);v.put(Event.TYPE,Integer.parseInt(e[1]));add(ops,v);}
+        for(String[] e:new String[][]{{card.birthday,String.valueOf(Event.TYPE_BIRTHDAY)},{card.anniversary,String.valueOf(Event.TYPE_ANNIVERSARY)}})if(!e[0].trim().isEmpty()){ContentValues v=values(Event.CONTENT_ITEM_TYPE);put(v,Event.START_DATE,e[0]);v.put(Event.TYPE,Integer.parseInt(e[1]));add(ops,v);}
         if(card.photo!=null){byte[] small=thumbnail(card.photo);if(small==null)throw new IllegalArgumentException("Embedded contact photo cannot be decoded");ContentValues v=values(Photo.CONTENT_ITEM_TYPE);v.put(Photo.PHOTO,small);add(ops,v);}
         if(ops.size()>150)throw new IllegalArgumentException("Contact contains too many fields");
         ContentProviderResult[] results=ctx.getContentResolver().applyBatch(ContactsContract.AUTHORITY,ops);

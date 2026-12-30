@@ -33,9 +33,9 @@ final class VcfImport {
         ContactCard c=new ContactCard();
         if(v.getFormattedName()!=null)c.full=safe(v.getFormattedName().getValue());
         StructuredName sn=v.getStructuredName();if(sn!=null){c.given=safe(sn.getGiven());c.family=safe(sn.getFamily());c.middle=join(sn.getAdditionalNames());c.prefix=join(sn.getPrefixes());c.suffix=join(sn.getSuffixes());}
-        for(Telephone t:v.getTelephoneNumbers()){String num=t.getText();if(t.getUri()!=null){num=t.getUri().getNumber();if(t.getUri().getPhoneContext()!=null&&t.getUri().getPhoneContext().startsWith("+")&&!num.startsWith("+"))num=t.getUri().getPhoneContext()+num;if(t.getUri().getExtension()!=null)num+=";"+t.getUri().getExtension();}if(num!=null&&!num.isBlank())c.phones.add(new ContactCard.Value(num,type(t.getTypes()),pref(t.getPref(),t.getTypes())));}
-        for(Email e:v.getEmails())if(e.getValue()!=null&&!e.getValue().isBlank())c.emails.add(new ContactCard.Value(e.getValue(),type(e.getTypes()),pref(e.getPref(),e.getTypes())));
-        for(Url u:v.getUrls())if(u.getValue()!=null&&!u.getValue().isBlank())c.websites.add(new ContactCard.Value(u.getValue(),safe(u.getType()),false));
+        for(Telephone t:v.getTelephoneNumbers()){String num=t.getText();if(t.getUri()!=null){num=t.getUri().getNumber();if(t.getUri().getPhoneContext()!=null&&t.getUri().getPhoneContext().startsWith("+")&&!num.startsWith("+"))num=t.getUri().getPhoneContext()+num;if(t.getUri().getExtension()!=null)num+=";"+t.getUri().getExtension();}if(num!=null&&!num.trim().isEmpty())c.phones.add(new ContactCard.Value(num,type(t.getTypes()),pref(t.getPref(),t.getTypes())));}
+        for(Email e:v.getEmails())if(e.getValue()!=null&&!e.getValue().trim().isEmpty())c.emails.add(new ContactCard.Value(e.getValue(),type(e.getTypes()),pref(e.getPref(),e.getTypes())));
+        for(Url u:v.getUrls())if(u.getValue()!=null&&!u.getValue().trim().isEmpty())c.websites.add(new ContactCard.Value(u.getValue(),safe(u.getType()),false));
         if(!v.getOrganizations().isEmpty()){List<String> values=v.getOrganizations().get(0).getValues();if(!values.isEmpty()){c.company=values.get(0);if(values.size()>1)c.department=String.join(" / ",values.subList(1,values.size()));}if(v.getOrganizations().size()>1)c.extras.add("additional organisations");}
         if(!v.getTitles().isEmpty()){c.title=safe(v.getTitles().get(0).getValue());if(v.getTitles().size()>1)c.extras.add("additional titles");}
         if(v.getNickname()!=null)c.nickname=String.join(", ",v.getNickname().getValues());
