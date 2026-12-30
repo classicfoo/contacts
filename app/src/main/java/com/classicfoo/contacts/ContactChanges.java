@@ -26,6 +26,7 @@ final class ContactChanges {
     static final String ALIAS="contacts_review_key_v1";
     static final int AUTO_JOB=43673;
     static boolean automatic(Context c){return ContactsBackup.enabled(c)&&ContactsBackup.prefs(c).getBoolean("auto_changes",false);}
+    static boolean allowDelete(Context c){return automatic(c)&&ContactsBackup.prefs(c).getBoolean("allow_approved_deletes",false);}
     static KeyStore keys()throws Exception{
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
         if(!ks.containsAlias(ALIAS)){
@@ -86,12 +87,12 @@ final class ContactChanges {
     }
     static void show(MainActivity a,JSONObject p){
         String action=p.optString("action"), name=p.optString("name");
-        if(name.trim().isEmpty()||!(action.equals("create")||action.equals("add")||action.equals("replace"))){a.message("Unsupported change.");return;}
-        String body=action.equals("create")?"Create a new contact:\n"+name+"\n"+p.optString("email")+"\n"+p.optString("phone"):
+        if(name.trim().isEmpty()||!(action.equals("create")||action.equals("add")||action.equals("replace")||action.equals("delete"))){a.message("Unsupported change.");return;}
+        String body=action.equals("delete")?"Delete this entire contact from Google:\n"+name+"\nMatch: "+p.optString("match"):action.equals("create")?"Create a new contact:\n"+name+"\n"+p.optString("email")+"\n"+p.optString("phone"):
             name+"\nMatch: "+p.optString("match")+"\n"+(action.equals("replace")?"Replace "+p.optString("old")+" with: ":"Add "+p.optString("field")+": ")+p.optString("value");
         new AlertDialog.Builder(a).setTitle("Review proposed contact change").setMessage(body+"\n\nOnly your chosen Google account will be edited.").setNegativeButton("Later",null)
             .setNeutralButton("Decline",(d,w)->finish(a,p,false))
-            .setPositiveButton("Save to Google",(d,w)->a.requireWrite(()->{
+            .setPositiveButton(action.equals("delete")?"Delete contact":"Save to Google",(d,w)->a.requireWrite(()->{
                 if(action.equals("create"))chooseAccount(a,p);else apply(a,p,null);
             })).show();
     }
@@ -118,7 +119,7 @@ final class ContactChanges {
             if(error==null){
                 boolean acknowledged=false;try{ack(a,p);acknowledged=true;}catch(Exception ignored){}
                 ContactsBackup.sync(a.getApplicationContext());final boolean receipt=acknowledged;
-                a.main.post(()->{a.busy=false;if(a.dead)return;a.refresh();a.message("Saved to Android's Google contact account. Google syncing happens through Android."+(receipt?"":"\nThe VPS receipt has not been confirmed."));});
+                a.main.post(()->{a.busy=false;if(a.dead)return;a.refresh();a.message((p.optString("action").equals("delete")?"Deleted from Android's Google contact account.":"Saved to Android's Google contact account.")+" Google syncing happens through Android."+(receipt?"":"\nThe VPS receipt has not been confirmed."));});
             }else a.main.post(()->{a.busy=false;if(!a.dead)a.message(failure);});
         });
     }
@@ -138,7 +139,29 @@ final class ContactChanges {
                     if(card.emails.isEmpty()&&card.phones.isEmpty())throw new IllegalArgumentException();
                     if(auto&&!automatic(a))throw new SecurityException();
                     ContactStore.insert(a,card,account);
+                }else if(action.equals("delete")){
+                    if(!"yes".equals(p.optString("approved"))||(auto&&!allowDelete(a)))throw new SecurityException("Deletion not enabled or approved");
+                    String match=p.getString("match");
+                    if(matches.size()!=1||match.trim().isEmpty())throw new IllegalStateException("Contact name is ambiguous or missing; nothing deleted.");
+                    List<ContactEditStore.Source> sources=ContactEditStore.sources(a,matches.get(0));
+                    if(sources.size()!=1)throw new IllegalStateException("Contact has multiple linked records; nothing deleted.");
+                    ContactEditStore.Source source=sources.get(0);
+                    if(!"com.google".equals(source.type)||(auto&&(account==null||!source.account.equals(account.name))))throw new IllegalStateException("Wrong Google account; nothing deleted.");
+                    List<ContactEditStore.Entry> rows=ContactEditStore.load(a,source);
+                    boolean matched=false;
+                    List<String> values=new ArrayList<>();
+                    for(ContactEditStore.Entry e:rows){
+                        String prefix=e.mime.equals(Phone.CONTENT_ITEM_TYPE)?"p:":e.mime.equals(Email.CONTENT_ITEM_TYPE)?"e:":null;
+                        if(prefix!=null){String val=e.get(Data.DATA1);values.add(prefix+val);if(same(val,match))matched=true;}
+                    }
+                    Collections.sort(values);
+                    byte[] hash=MessageDigest.getInstance("SHA-256").digest(String.join("\u001f",values).getBytes(StandardCharsets.UTF_8));
+                    StringBuilder hex=new StringBuilder();for(byte x:hash)hex.append(String.format(Locale.ROOT,"%02x",x&255));
+                    if(!matched||!hex.toString().equals(p.optString("expected")))throw new IllegalStateException("Contact changed since approval; nothing deleted.");
+                    if(auto&&!allowDelete(a))throw new SecurityException("Deletion disabled");
+                    ContactEditStore.deleteOne(a,source);
                 }else{
+                    if(!action.equals("add")&&!action.equals("replace"))throw new IllegalArgumentException();
                     String match=p.getString("match"),field=p.getString("field"),value=p.getString("value");
                     if(matches.isEmpty()||match.isEmpty()||value.isEmpty()||!(field.equals("email")||field.equals("phone")))throw new IllegalArgumentException();
                     ContactEditStore.Source selected=null; List<ContactEditStore.Entry> selectedRows=null;
@@ -165,8 +188,18 @@ final class ContactChanges {
         String account=ContactsBackup.prefs(a).getString("auto_account","");
         String status=ContactsBackup.prefs(a).getString("auto_status","");
         if(automatic(a)){
-            new AlertDialog.Builder(a).setTitle("VPS contact changes").setMessage("Automatic updates: ON\nGoogle account: "+account+"\n"+status+"\n\nChanges are limited to signed, exact-match contact additions and field updates. No bulk changes or contact deletion.")
-                .setNegativeButton("Close",null).setNeutralButton("Disable automatic updates",(d,w)->disable(a))
+            String title="VPS contact changes";
+            String summary="Automatic updates: ON\nGoogle account: "+account+"\n"+status+"\n\nApproved automatic deletion: "+(allowDelete(a)?"ON":"OFF");
+            new AlertDialog.Builder(a).setTitle(title).setMessage(summary)
+                .setNegativeButton("Close",null)
+                .setNeutralButton("Manage permissions",(d,w)->new AlertDialog.Builder(a).setTitle("Contact change permissions")
+                    .setItems(new String[]{allowDelete(a)?"Disable deletion":"Enable deletion","Disable automatic updates"},(dd,i)->{
+                        if(i==1){disable(a);settings(a);return;}
+                        if(allowDelete(a)){ContactsBackup.prefs(a).edit().putBoolean("allow_approved_deletes",false).commit();settings(a);return;}
+                        new AlertDialog.Builder(a).setTitle("Allow individually approved deletion?")
+                            .setMessage("A signed request may delete one uniquely matched Google contact after you approve that exact contact to your assistant. No bulk deletion. Linked or changed records are rejected. Deletions may sync to Google. Turn this off anytime.")
+                            .setNegativeButton("Cancel",null).setPositiveButton("Enable",(ddd,ww)->{if(automatic(a))ContactsBackup.prefs(a).edit().putBoolean("allow_approved_deletes",true).commit();settings(a);}).show();
+                    }).setNegativeButton("Close",null).show())
                 .setPositiveButton("Check now",(d,w)->{ContactsBackup.IO.execute(()->{autoPoll(a.getApplicationContext());a.main.post(()->{if(!a.dead)settings(a);});});}).show();
         }else{
             new AlertDialog.Builder(a).setTitle("VPS contact changes").setMessage("Automatic updates: OFF. Review individual proposals manually, or choose a Google account to enable automatic updates.")
@@ -181,7 +214,7 @@ final class ContactChanges {
     }
     static void confirmAutomatic(MainActivity a,Account account){
         new AlertDialog.Builder(a).setTitle("Enable automatic contact changes?")
-            .setMessage("Signed VPS requests may create contacts or add/replace a phone number or email in "+account.name+" without asking again. Existing contacts must match uniquely and original fields must still match. No contact deletion or bulk edits. Turn this off at any time in VPS contact changes. Android controls Google sync and background timing.")
+            .setMessage("Signed VPS requests may create contacts or add/replace a phone number or email in "+account.name+" without asking again. Existing contacts must match uniquely and original fields must still match. Deletion requires separate opt-in. No bulk edits. Turn this off at any time in VPS contact changes. Android controls Google sync and background timing.")
             .setNegativeButton("Cancel",null).setPositiveButton("Enable",(d,w)->a.requireWrite(()->{
                 ContactsBackup.IO.execute(()->{
                     boolean ok=false;try{
@@ -195,7 +228,7 @@ final class ContactChanges {
             })).show();
     }
     static void disable(Context c){
-        ContactsBackup.prefs(c).edit().putBoolean("auto_changes",false).remove("auto_account").apply();
+        ContactsBackup.prefs(c).edit().putBoolean("auto_changes",false).putBoolean("allow_approved_deletes",false).remove("auto_account").apply();
         c.getSystemService(JobScheduler.class).cancel(AUTO_JOB);
     }
     static void schedule(Context c){

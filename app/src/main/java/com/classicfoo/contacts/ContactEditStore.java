@@ -63,6 +63,17 @@ final class ContactEditStore {
         }
         return result;
     }
+    // Delete a single original Google raw record only after exact version and account assertions.
+    static void deleteOne(Context context,Source source)throws Exception{
+        if(!"com.google".equals(source.type)||source.account.isEmpty())throw new SecurityException("Not an editable Google contact");
+        ArrayList<ContentProviderOperation> ops=new ArrayList<>();
+        String rawWhere=RawContacts._ID+"=? AND "+RawContacts.VERSION+"=? AND "+RawContacts.CONTACT_ID+"=? AND "+RawContacts.ACCOUNT_NAME+"=? AND "+RawContacts.ACCOUNT_TYPE+"=? AND "+RawContacts.DELETED+"=0";
+        String[] args={String.valueOf(source.id),String.valueOf(source.version),String.valueOf(source.contactId),source.account,source.type};
+        ops.add(ContentProviderOperation.newAssertQuery(RawContacts.CONTENT_URI).withSelection(RawContacts.CONTACT_ID+"=? AND "+RawContacts.DELETED+"=0",new String[]{String.valueOf(source.contactId)}).withExpectedCount(1).build());
+        ops.add(ContentProviderOperation.newAssertQuery(RawContacts.CONTENT_URI).withSelection(rawWhere,args).withExpectedCount(1).build());
+        ops.add(ContentProviderOperation.newDelete(RawContacts.CONTENT_URI).withSelection(rawWhere,args).withExpectedCount(1).build());
+        context.getContentResolver().applyBatch(ContactsContract.AUTHORITY,ops);
+    }
     static boolean dirty(List<Entry> rows){for(Entry e:rows)if(e.dirty())return true;return false;}
     static void save(Context context,Source source,List<Entry> rows)throws Exception{
         if(!dirty(rows))return;
