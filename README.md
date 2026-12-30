@@ -8,3 +8,6 @@ Native Android address book, monochrome Familiar Contacts design. Android 10+.
 - For safety, test adding/editing/importing a disposable contact before importing a large backup. Contact edits/deletes may sync to other devices; use VCF backup first.
 - vCard library: [ez-vcard](https://github.com/mangstadt/ez-vcard) (BSD-3-Clause), [vinnie](https://github.com/mangstadt/vinnie) (BSD-3-Clause); pinned dependencies, plain-text parser only. Lucide-style icons per established app design.
 - Signed APK builds on GitHub Actions; releases for Obtainium.
+
+## Optional private contacts backup (0.1.2)
+In More options → Private contacts backup, use a one-time code issued by the private VPS administrator to enable. It is disabled by default. Full encrypted snapshots contain structured names, names, numbers and email addresses, replacing the prior snapshot to mirror deletions and edits; device contacts and Google sync are never modified. Android's JobScheduler observes address-book changes with a periodic network-connected fallback. Huawei battery management may delay jobs. Pause stops future uploads; it doesn't erase the last VPS copy. The app stores its pairing token with Android Keystore encryption and encrypts compressed data with AES-GCM and the pinned RSA public key. No private key or tokens ship in the APK.
